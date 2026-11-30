@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ghost Care</string>
+    <string name="accessibility_description">Ghost Care Auto-Clean: taps “Clear cache” in Settings so you don\'t have to. It only acts while a cleaning session is running, and it never touches “Clear data”.</string>
+</resources>
