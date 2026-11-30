@@ -3,6 +3,20 @@
 Ghost Care finds the **real cache size** of every app on your phone and clears it —
 **without deleting the app or your data**. No fake “boost” buttons. No fake numbers.
 
+## ⬇️ Download
+
+Grab the latest APK from the **[Releases page](https://github.com/caleb001-max/GhostCare/releases)** —
+each release has full notes and the installable `.apk` attached as an asset.
+
+Latest: **[v1.2](https://github.com/caleb001-max/GhostCare/releases/tag/v1.2)**
+(`Ghost-Care-v1.2.apk`, 5.3 MB, SHA-256 `d0bbc34d782730744be001e55227ce47b43e79846fe7501facafed41269d091d`)
+
+Install: open the APK → allow *"Install unknown apps"* for your browser or file manager → **Install**.
+It updates over any older Ghost Care build without losing your permissions.
+
+> Signed with the Android debug key, so it's for installing and testing — not a Play-Store
+> signature. See the release notes for details.
+
 ## How it really works (the honest version)
 
 Android does **not** allow any third-party app to delete another app's cache directly.
