@@ -1,7 +1,7 @@
 package com.ghostcare.app
 
-import android.app.AppOpsManager
 import android.app.usage.StorageStatsManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
 import android.os.storage.StorageManager
 import android.provider.Settings
 import android.text.Editable
@@ -28,6 +27,7 @@ import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /**
  * Ghost Care main screen.
@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
 
     private var apps: List<AppInfo> = emptyList()
     private var cacheBeforeClean: Long = -1
+    private var scanning = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,11 +92,13 @@ class MainActivity : AppCompatActivity() {
 
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = applyFilter(s)
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) =
+                applyFilter(s)
+
             override fun afterTextChanged(s: Editable?) = Unit
         })
 
-        if (!hasUsageStatsPermission()) {
+        if (!Permissions.usageAccessGranted(this)) {
             startActivity(Intent(this, OnboardingActivity::class.java))
             finish()
             return
@@ -107,28 +110,23 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         // Re-measure after returning from Settings so cleared caches
         // immediately disappear from the list.
-        if (hasUsageStatsPermission()) loadApps()
+        if (Permissions.usageAccessGranted(this)) loadApps()
     }
 
-    /** True when the user granted Usage Access (needed to read cache sizes). */
-    private fun hasUsageStatsPermission(): Boolean {
-        val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        // OPSTR_GET_PACKAGE_USAGE_STATS is not exposed in the public SDK,
-        // so use the underlying op string directly.
-        val mode = appOps.checkOpNoThrow(
-            "android:get_package_usage_stats",
-            Process.myUid(),
-            packageName
-        )
-        return mode == AppOpsManager.MODE_ALLOWED
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 
     private fun loadApps() {
+        if (scanning) return
+        scanning = true
         progressBar.visibility = View.VISIBLE
         emptyView.visibility = View.GONE
         lifecycleScope.launch(Dispatchers.IO) {
-            val result = queryAppsWithCache()
+            val result = runCatching { queryAppsWithCache() }.getOrElse { emptyList() }
             withContext(Dispatchers.Main) {
+                scanning = false
                 progressBar.visibility = View.GONE
                 apps = result
                 applyFilter(searchInput.text)
@@ -163,20 +161,22 @@ class MainActivity : AppCompatActivity() {
      * biggest first. Apps with zero cache are skipped.
      */
     private fun queryAppsWithCache(): List<AppInfo> {
-        val statsManager = getSystemService(Context.STORAGE_SERVICE) as StorageStatsManager
+        val statsManager =
+            getSystemService(Context.STORAGE_SERVICE) as? StorageStatsManager ?: return emptyList()
         val pm = packageManager
-        val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-        val out = ArrayList<AppInfo>()
+        val installed = try {
+            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val out = ArrayList<AppInfo>(installed.size)
         for (info in installed) {
             val pkg = info.packageName
             if (pkg == packageName) continue // never list ourselves
             try {
                 // queryStatsForUid is the public-SDK way to get one app's
                 // storage stats (queryStatsOfPackage is not in the SDK stubs).
-                val stats = statsManager.queryStatsForUid(
-                    StorageManager.UUID_DEFAULT,
-                    info.uid
-                )
+                val stats = statsManager.queryStatsForUid(StorageManager.UUID_DEFAULT, info.uid)
                 if (stats.cacheBytes > 0) {
                     out.add(
                         AppInfo(
@@ -184,7 +184,7 @@ class MainActivity : AppCompatActivity() {
                             appName = pm.getApplicationLabel(info).toString(),
                             cacheBytes = stats.cacheBytes,
                             dataBytes = stats.dataBytes,
-                            appIcon = info.loadIcon(pm)
+                            appIcon = runCatching { info.loadIcon(pm) }.getOrNull()
                         )
                     )
                 }
@@ -195,37 +195,69 @@ class MainActivity : AppCompatActivity() {
         return out.sortedByDescending { it.cacheBytes }
     }
 
-    /** Opens the app's real Settings page: Apps > [app] > Storage. */
-    private fun openAppSettings(pkg: String) {
-        val intent = Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.parse("package:$pkg")
-        )
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivity(intent)
+    /**
+     * Opens the app's real Settings page: Apps > [app] > Storage. Returns
+     * false instead of crashing if a ROM does not expose that page.
+     */
+    private fun openAppSettings(pkg: String): Boolean {
+        return try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$pkg")
+            )
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "Couldn't open that app's page.", Toast.LENGTH_SHORT).show()
+            false
+        } catch (e: Exception) {
+            Toast.makeText(this, "Couldn't open that app's page.", Toast.LENGTH_SHORT).show()
+            false
+        }
     }
 
     private fun cleanAll() {
         if (apps.isEmpty()) return
         // Remember the total so we can report exactly what was freed.
         cacheBeforeClean = apps.sumOf { it.cacheBytes }
-        val autoClean = isAccessibilityEnabled()
 
-        if (!autoClean) {
-            // Guided mode: open the biggest offender's Settings page and
-            // tell the user exactly what to tap. No fake cleaning.
-            Toast.makeText(
-                this,
-                "Auto-Clean is off. Tap Storage, then Clear cache.",
-                Toast.LENGTH_LONG
-            ).show()
-            openAppSettings(apps.first().packageName)
+        if (!Permissions.accessibilityEnabled(this)) {
+            // Ask for the Auto-Clean permission right when it's needed —
+            // this is the closest Android gets to "one-tap direct cleaning".
+            AlertDialog.Builder(this)
+                .setTitle("🤖 Enable Auto-Clean?")
+                .setMessage(
+                    "To clear cache automatically, Ghost Care needs the " +
+                        "Accessibility permission. It only taps “Storage → " +
+                        "Clear cache” in Settings — nothing else, and only " +
+                        "while cleaning.\n\n" +
+                        "Tap “Not now” to clean manually instead."
+                )
+                .setPositiveButton("Enable Auto-Clean") { _, _ ->
+                    runCatching {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }
+                }
+                .setNegativeButton("Not now") { _, _ -> guidedClean() }
+                .show()
             return
         }
+        startAutoClean()
+    }
 
-        // Auto-Clean mode: activate the accessibility service, then walk
-        // through every app's Settings page one by one. The service taps
-        // "Storage" -> "Clear cache" on each page.
+    /** Manual mode: open the biggest offender's Settings page. No fake cleaning. */
+    private fun guidedClean() {
+        Toast.makeText(this, "Tap Storage, then Clear cache.", Toast.LENGTH_LONG).show()
+        openAppSettings(apps.first().packageName)
+    }
+
+    /**
+     * Auto-Clean mode: activate the accessibility service, then walk
+     * through every app's Settings page one by one. The service taps
+     * "Storage" -> "Clear cache" on each page.
+     */
+    private fun startAutoClean() {
         val prefs = getSharedPreferences(CacheAccessibilityService.PREFS, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(CacheAccessibilityService.KEY_ACTIVE, true).apply()
 
@@ -233,6 +265,10 @@ class MainActivity : AppCompatActivity() {
         var index = 0
 
         fun openNext() {
+            if (isFinishing || isDestroyed) {
+                prefs.edit().putBoolean(CacheAccessibilityService.KEY_ACTIVE, false).apply()
+                return
+            }
             if (index >= queue.size) {
                 prefs.edit().putBoolean(CacheAccessibilityService.KEY_ACTIVE, false).apply()
                 // The list refreshes (and the "freed" dialog appears) when
@@ -250,8 +286,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Clears Ghost Care's own cache folder (the one cache we CAN wipe directly). */
     private fun clearOwnCache() {
-        cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-        codeCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        runCatching { cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+        runCatching { codeCacheDir.listFiles()?.forEach { it.deleteRecursively() } }
         Toast.makeText(this, "Ghost Care's own cache cleared.", Toast.LENGTH_SHORT).show()
     }
 
@@ -266,27 +302,20 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun isAccessibilityEnabled(): Boolean {
-        val enabled = Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        )
-        return enabled != null && enabled.contains(packageName)
-    }
-
     private fun isAutoCleanActive(): Boolean {
         val prefs = getSharedPreferences(CacheAccessibilityService.PREFS, Context.MODE_PRIVATE)
         return prefs.getBoolean(CacheAccessibilityService.KEY_ACTIVE, false)
     }
 
     companion object {
+        /** Locale-fixed so separators never vary between devices. */
         fun formatSize(bytes: Long): String {
             if (bytes < 1024) return "$bytes B"
             val kb = bytes / 1024.0
-            if (kb < 1024) return "%.1f KB".format(kb)
+            if (kb < 1024) return "%.1f KB".format(Locale.US, kb)
             val mb = kb / 1024
-            if (mb < 1024) return "%.1f MB".format(mb)
-            return "%.2f GB".format(mb / 1024)
+            if (mb < 1024) return "%.1f MB".format(Locale.US, mb)
+            return "%.2f GB".format(Locale.US, mb / 1024)
         }
     }
 }

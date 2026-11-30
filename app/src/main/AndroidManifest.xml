@@ -14,6 +14,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
+        android:name=".GhostCareApp"
         android:allowBackup="true"
         android:icon="@drawable/ic_ghost"
         android:label="@string/app_name"

@@ -8,8 +8,11 @@ Ghost Care finds the **real cache size** of every app on your phone and clears i
 Grab the latest APK from the **[Releases page](https://github.com/caleb001-max/GhostCare/releases)** —
 each release has full notes and the installable `.apk` attached as an asset.
 
-Latest: **[v1.2](https://github.com/caleb001-max/GhostCare/releases/tag/v1.2)**
-(`Ghost-Care-v1.2.apk`, 5.3 MB, SHA-256 `d0bbc34d782730744be001e55227ce47b43e79846fe7501facafed41269d091d`)
+Latest: **[v1.3](https://github.com/caleb001-max/GhostCare/releases/tag/v1.3)**
+(`Ghost-Care-v1.3.apk`, 5.3 MB, SHA-256 `60e0098a125fa7a60ec184cfefac9b536d87161232414cdb0420decf7301a7a3`)
+
+> **Upgrading from v1.2?** v1.2 had a bug that force-closed the app on launch.
+> v1.3 fixes it — install it over the top; your permissions are kept.
 
 Install: open the APK → allow *"Install unknown apps"* for your browser or file manager → **Install**.
 It updates over any older Ghost Care build without losing your permissions.
@@ -99,10 +102,25 @@ GhostCare/
 ├── app/src/main/java/com/ghostcare/app/
 │   ├── MainActivity.kt              # scan, list, clean-all logic
 │   ├── OnboardingActivity.kt        # permission setup screen
+│   ├── Permissions.kt               # permission checks (shared, crash-proof)
+│   ├── GhostCareApp.kt              # crash logger
 │   ├── AppAdapter.kt                # app list UI
 │   ├── AppInfo.kt                   # data model (real cache size)
 │   └── CacheAccessibilityService.kt # Auto-Clean tap automation
+├── app/src/test/java/com/ghostcare/app/
+│   └── StartupCrashTest.kt          # Robolectric tests: activities, layouts, scan
 └── app/src/main/res/                # layouts, theme, ghost icon
+```
+
+## Tests
+
+`StartupCrashTest` runs the real activities on a JVM via Robolectric — `onCreate()`
+executes, layouts inflate, `findViewById` resolves, the scan coroutine runs. It
+exists because v1.2 force-closed on launch from a bad AppOps op string, and this
+suite reproduces that crash in seconds:
+
+```
+./gradlew :app:testDebugUnitTest
 ```
 
 ## Privacy

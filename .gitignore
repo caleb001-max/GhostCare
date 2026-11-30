@@ -20,3 +20,6 @@ Thumbs.db
 # Keystores / secrets
 *.jks
 *.keystore
+
+# Build logs
+*-log.txt

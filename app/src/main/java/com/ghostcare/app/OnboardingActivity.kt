@@ -1,27 +1,24 @@
 package com.ghostcare.app
 
-import android.app.AppOpsManager
-import android.content.Context
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.os.PowerManager
-import android.os.Process
 import android.provider.Settings
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * Permission hub. Shows the live status of every permission Ghost Care
- * needs and deep-links to the exact system screen to grant each one.
+ * Permission hub. Shows the live status of every permission Ghost Care needs
+ * and deep-links to the exact system screen to grant each one.
  *
  * Note: there is NO permission that lets a third-party app clear another
- * app's cache directly — Android reserves that for the system. The two
- * permissions below (Usage Access + Accessibility) are the real, official
- * way to find and clear cache.
+ * app's cache directly — Android reserves that for the system. The
+ * permissions below are the real, official way to find and clear cache.
  */
 class OnboardingActivity : AppCompatActivity() {
 
@@ -38,20 +35,23 @@ class OnboardingActivity : AppCompatActivity() {
         batteryStatus = findViewById(R.id.batteryStatus)
 
         findViewById<Button>(R.id.usageButton).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            openSystemScreen(Settings.ACTION_USAGE_ACCESS_SETTINGS)
         }
         findViewById<Button>(R.id.a11yButton).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            openSystemScreen(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         }
         findViewById<Button>(R.id.batteryButton).setOnClickListener {
-            val intent = Intent(
-                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                Uri.parse("package:$packageName")
-            )
-            startActivity(intent)
+            // This intent is missing on some ROMs, so try the generic page too.
+            if (!openSystemScreen(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+            ) {
+                openSystemScreen(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            }
         }
         findViewById<Button>(R.id.startButton).setOnClickListener {
-            if (!hasUsageStatsPermission()) {
+            if (!Permissions.usageAccessGranted(this)) {
                 Toast.makeText(
                     this,
                     "Please grant Usage Access first (Step 1).",
@@ -62,6 +62,8 @@ class OnboardingActivity : AppCompatActivity() {
             startActivity(Intent(this, MainActivity::class.java))
             finish()
         }
+
+        showCrashLogIfAny()
     }
 
     override fun onResume() {
@@ -70,9 +72,9 @@ class OnboardingActivity : AppCompatActivity() {
     }
 
     private fun updateStatuses() {
-        setStatus(usageStatus, hasUsageStatsPermission())
-        setStatus(a11yStatus, isAccessibilityEnabled())
-        setStatus(batteryStatus, isIgnoringBatteryOptimizations())
+        setStatus(usageStatus, Permissions.usageAccessGranted(this))
+        setStatus(a11yStatus, Permissions.accessibilityEnabled(this))
+        setStatus(batteryStatus, Permissions.ignoringBatteryOptimizations(this))
     }
 
     private fun setStatus(view: TextView, granted: Boolean) {
@@ -85,28 +87,39 @@ class OnboardingActivity : AppCompatActivity() {
         }
     }
 
-    private fun hasUsageStatsPermission(): Boolean {
-        val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        // OPSTR_GET_PACKAGE_USAGE_STATS is not exposed in the public SDK,
-        // so use the underlying op string directly.
-        val mode = appOps.checkOpNoThrow(
-            "android:get_package_usage_stats",
-            Process.myUid(),
-            packageName
-        )
-        return mode == AppOpsManager.MODE_ALLOWED
+    /**
+     * Opens a system settings screen. Returns false instead of crashing when
+     * a ROM does not expose that screen (Samsung varies here).
+     */
+    private fun openSystemScreen(action: String, data: Uri? = null): Boolean {
+        return try {
+            val intent = if (data != null) Intent(action, data) else Intent(action)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "Your phone doesn't expose that screen.", Toast.LENGTH_LONG).show()
+            false
+        } catch (e: Exception) {
+            Toast.makeText(this, "Couldn't open that screen.", Toast.LENGTH_SHORT).show()
+            false
+        }
     }
 
-    private fun isAccessibilityEnabled(): Boolean {
-        val enabled = Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        )
-        return enabled != null && enabled.contains(packageName)
-    }
-
-    private fun isIgnoringBatteryOptimizations(): Boolean {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        return pm.isIgnoringBatteryOptimizations(packageName)
+    /** If the app crashed last time, offer the real stack trace. */
+    private fun showCrashLogIfAny() {
+        val log = GhostCareApp.lastCrashLog(this) ?: return
+        AlertDialog.Builder(this)
+            .setTitle("Ghost Care crashed last time")
+            .setMessage(
+                "Sorry about that. This is what happened — sharing it helps " +
+                    "fix it:\n\n" + log.take(900)
+            )
+            .setPositiveButton("Got it") { d, _ ->
+                GhostCareApp.clearCrashLog(this)
+                d.dismiss()
+            }
+            .setNegativeButton("Dismiss") { d, _ -> d.dismiss() }
+            .show()
     }
 }
